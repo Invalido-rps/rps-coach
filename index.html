@@ -1,0 +1,197 @@
+<!DOCTYPE html>
+<html lang="de"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,user-scalable=no">
+<title>RPS-Coach</title>
+<style>
+*{box-sizing:border-box;margin:0;padding:0;font-family:system-ui,sans-serif}
+body{background:#111;color:#eee;padding:14px;max-width:480px;margin:auto}
+h1{font-size:20px;margin-bottom:6px}
+.small{font-size:13px;color:#999}
+.card{background:#1d1d1d;border-radius:12px;padding:14px;margin:12px 0}
+.row{display:flex;gap:8px}
+button{flex:1;border:0;border-radius:10px;padding:16px 6px;font-size:18px;background:#2c2c2c;color:#eee}
+button.sel{background:#2f6fde}
+button.big{font-size:40px;padding:18px 0}
+button.go{background:#1f9d55;font-size:20px}
+button.warn{background:#5a2a2a;font-size:15px;padding:10px}
+button.mini{font-size:15px;padding:10px}
+.score{font-size:42px;text-align:center;font-weight:700}
+.rec{font-size:64px;text-align:center;min-height:80px}
+.hidden{display:none}
+#log{font-size:14px;line-height:1.6;color:#bbb}
+#conn{float:right}
+input{width:100%;border:0;border-radius:10px;padding:14px;font-size:17px;background:#2c2c2c;color:#eee}
+</style></head><body>
+<h1>RPS-Coach <span id="conn" class="small">…</span></h1>
+
+<div id="setup">
+ <div class="card">
+  <div class="small">Wie erfahren ist der Gegner?</div><br>
+  <div class="row" id="lvl">
+   <button data-l="1">Anfänger</button><button data-l="2" class="sel">Gelegentlich</button><button data-l="3">Erfahren</button>
+  </div>
+ </div>
+ <div class="card">
+  <div class="small">Bis wie viele Siege?</div><br>
+  <div class="row" id="tgt"><button data-t="2">2</button><button data-t="3" class="sel">3</button><button data-t="5">5</button></div>
+ </div>
+ <div class="card">
+  <div class="small">Kanal-ID (wie TOPIC in der Uhren-App)</div><br>
+  <input id="topic" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="rps-…">
+ </div>
+ <div class="row"><button class="go" id="start">Spiel starten</button></div>
+ <br><div class="row"><button class="mini" id="test">Vibration testen</button></div>
+</div>
+
+<div id="game" class="hidden">
+ <div class="card">
+  <div class="score"><span id="sMe">0</span> : <span id="sOpp">0</span></div>
+  <div class="small" style="text-align:center">Spieler : Gegner · Runde <span id="rnd">1</span></div>
+ </div>
+ <div class="card">
+  <div class="row"><span class="small" style="flex:1">Empfehlung (an Uhr gesendet)</span>
+   <button class="mini" id="eye" style="flex:0 0 70px">👁</button></div>
+  <div class="rec" id="rec">?</div>
+  <div class="small" id="why" style="text-align:center"></div><br>
+  <div class="row"><button class="mini" id="resend">Nochmal senden</button></div>
+ </div>
+ <div class="card">
+  <div class="small">Gegner hat gespielt:</div><br>
+  <div class="row" id="opp"><button class="big" data-m="R">✊</button><button class="big" data-m="P">✋</button><button class="big" data-m="S">✌️</button></div>
+  <br><div class="small">Spieler hat gespielt (vorausgewählt = Empfehlung):</div><br>
+  <div class="row" id="me"><button data-m="R">✊</button><button data-m="P">✋</button><button data-m="S">✌️</button></div>
+ </div>
+ <div class="row"><button class="warn" id="undo">↶ Rückgängig</button><button class="warn" id="quit">Abbrechen</button></div>
+ <div class="card"><div id="log"></div></div>
+</div>
+
+<script>
+/* ================= STRATEGIE-ENGINE ================= */
+const MOVES=['R','P','S'];
+const ICON={R:'✊',P:'✋',S:'✌️'}, NAME={R:'Stein',P:'Papier',S:'Schere'};
+const BEATS={R:'S',P:'R',S:'P'};      // X schlägt BEATS[X]
+const BEATEN_BY={R:'P',P:'S',S:'R'};  // BEATEN_BY[X] schlägt X
+const NEXT={R:'P',P:'S',S:'R'};       // Zyklus Stein→Papier→Schere
+
+// Profile je Erfahrung. Alle Werte werden pro Spiel zufällig um ±15 % variiert.
+const PROFILES={
+ 1:{opener:{R:.45,P:.25,S:.30}, wHeur:.8, wFreq:.2, rand:.15, stay:.50, shift:.50, tieShift:.40},
+ 2:{opener:{R:.38,P:.30,S:.32}, wHeur:.6, wFreq:.4, rand:.30, stay:.42, shift:.45, tieShift:.38},
+ 3:{opener:{R:.30,P:.38,S:.32}, wHeur:.4, wFreq:.6, rand:.50, stay:.36, shift:.40, tieShift:.36}
+};
+const RAND_AFTER_ROUND=4;   // ab dieser Runde mehr Zufall (Gegner passt sich an)
+const RAND_BOOST_LATE=.15;
+const RAND_BOOST_LOSING=.20;
+const RAND_MAX=.90;
+
+function jitter(v){return v*(0.85+Math.random()*0.30)}
+function norm(d){const s=d.R+d.P+d.S;return{R:d.R/s,P:d.P/s,S:d.S/s}}
+function makeProfile(level){
+ const b=PROFILES[level],p={};
+ for(const k in b){p[k]=typeof b[k]==='object'?norm({R:jitter(b[k].R),P:jitter(b[k].P),S:jitter(b[k].S)}):jitter(b[k])}
+ p.wHeur=Math.min(p.wHeur,1);p.rand=Math.min(p.rand,RAND_MAX);
+ return p;
+}
+function winner(a,b){return a===b?0:(BEATS[a]===b?1:-1)} // aus Sicht von a
+
+// Ein Strategie-Baustein = Funktion(history,profile) -> Verteilung über Gegnerzüge
+function heuristic(h,p){
+ if(!h.length) return {...p.opener};
+ const last=h[h.length-1], o=last.opp, res=winner(o,last.me);
+ const d={R:0,P:0,S:0};
+ let focus,pf;
+ if(res===1){focus=o;pf=p.stay}            // Gegner gewann → wiederholt oft
+ else if(res===-1){focus=NEXT[o];pf=p.shift} // Gegner verlor → wechselt zum nächsten im Zyklus
+ else{focus=NEXT[o];pf=p.tieShift}          // Unentschieden → leichter Wechsel
+ for(const m of MOVES)d[m]=m===focus?pf:(1-pf)/2;
+ return d;
+}
+function frequency(h){
+ const d={R:1,P:1,S:1};for(const r of h)d[r.opp]++;return norm(d);
+}
+function antiTriple(d,h,key){ // niemand spielt gern 3x dasselbe
+ if(h.length>=2&&h[h.length-1][key]===h[h.length-2][key]){d={...d};d[h[h.length-1][key]]*=0.4}
+ return norm(d);
+}
+function predictOpponent(h,p){
+ const he=heuristic(h,p),fr=frequency(h),w=h.length?p.wHeur:1;
+ let d={};for(const m of MOVES)d[m]=w*he[m]+(1-w)*fr[m];
+ return antiTriple(d,h,'opp');
+}
+function recommend(h,p){
+ const pred=predictOpponent(h,p);
+ const ev={};for(const m of MOVES)ev[m]=pred[BEATS[m]]-pred[BEATEN_BY[m]];
+ const T=0.12;let ex={};for(const m of MOVES)ex[m]=Math.exp(ev[m]/T);ex=norm(ex);
+ // Zufallsanteil
+ let r=p.rand;
+ if(h.length>=RAND_AFTER_ROUND-1) r+=RAND_BOOST_LATE;
+ const l2=h.slice(-2);
+ if(l2.length===2&&l2.every(x=>winner(x.me,x.opp)===-1)) r+=RAND_BOOST_LOSING;
+ r=Math.min(r,RAND_MAX);
+ let fin={};for(const m of MOVES)fin[m]=(1-r)*ex[m]+r/3;
+ fin=antiTriple(fin,h,'me'); // eigenes Muster vermeiden
+ let x=Math.random(),move='S';
+ for(const m of MOVES){if(x<fin[m]){move=m;break}x-=fin[m]}
+ return {move,pred,dist:fin,rand:r};
+}
+if(typeof module!=='undefined')module.exports={recommend,makeProfile,winner,predictOpponent};
+
+/* ================= UI ================= */
+if(typeof document!=='undefined'){
+const $=id=>document.getElementById(id);
+let level=2,target=3,prof,hist=[],cur=null,meSel=null,showRec=true;
+function pick(group,attr,cb){group.querySelectorAll('button').forEach(b=>b.onclick=()=>{
+ group.querySelectorAll('button').forEach(x=>x.classList.remove('sel'));b.classList.add('sel');cb(b.dataset[attr])})}
+pick($('lvl'),'l',v=>level=+v);pick($('tgt'),'t',v=>target=+v);
+pick($('me'),'m',v=>meSel=v);
+
+/* ---- Kanal-ID: ?t=<topic> hat Vorrang, sonst localStorage ---- */
+const TOPIC_KEY='rps_topic';
+const urlTopic=new URLSearchParams(location.search).get('t');
+if(urlTopic)localStorage.setItem(TOPIC_KEY,urlTopic.trim());
+$('topic').value=localStorage.getItem(TOPIC_KEY)||'';
+$('topic').oninput=()=>localStorage.setItem(TOPIC_KEY,$('topic').value.trim());
+const topic=()=>$('topic').value.trim();
+
+/* ---- Senden an den Server: NUR hier (später ggf. Firebase statt ntfy) ----
+   Body "<seq>:<code>:<unixzeit>", code R/P/S/T/W/L.
+   seq = Sendezeit in ms: immer neu, auch nach Neuladen der Seite. */
+async function send(code){
+ const t=topic();
+ if(!t){$('conn').textContent='● keine Kanal-ID';return}
+ const now=Date.now();
+ try{
+  const r=await fetch('https://ntfy.sh/'+encodeURIComponent(t),{method:'POST',body:`${now}:${code}:${Math.floor(now/1000)}`,cache:'no-store'});
+  $('conn').textContent=r.ok?'● gesendet '+code:(r.status===429?'● gedrosselt (429)':'● Fehler '+r.status);
+ }catch(e){$('conn').textContent='● keine Verbindung'}
+}
+$('test').onclick=()=>send('T');
+
+function score(){let a=0,b=0;for(const r of hist){const w=winner(r.me,r.opp);if(w>0)a++;if(w<0)b++}return[a,b]}
+function next(){
+ cur=recommend(hist,prof);meSel=cur.move;
+ $('me').querySelectorAll('button').forEach(b=>b.classList.toggle('sel',b.dataset.m===meSel));
+ render();send(cur.move);
+}
+function render(){
+ const[a,b]=score();$('sMe').textContent=a;$('sOpp').textContent=b;$('rnd').textContent=hist.length+1;
+ $('rec').textContent=showRec?ICON[cur.move]:'•';
+ const p=cur.pred;
+ $('why').textContent=showRec?`Gegner-Prognose ✊${(p.R*100|0)}% ✋${(p.P*100|0)}% ✌️${(p.S*100|0)}% · Zufall ${(cur.rand*100|0)}%`:'';
+ $('log').innerHTML=hist.map((r,i)=>{const w=winner(r.me,r.opp);
+  return `${i+1}. ${ICON[r.me]} vs ${ICON[r.opp]} → ${w>0?'✅':w<0?'❌':'➖'}${r.me!==r.rec?' (Empf. '+ICON[r.rec]+')':''}`}).reverse().join('<br>');
+}
+$('start').onclick=()=>{prof=makeProfile(level);hist=[];$('setup').classList.add('hidden');$('game').classList.remove('hidden');next()};
+$('opp').querySelectorAll('button').forEach(b=>b.onclick=()=>{
+ hist.push({me:meSel,opp:b.dataset.m,rec:cur.move});
+ const[a,c]=score();
+ if(a>=target||c>=target){render();$('rec').textContent=a>c?'🏆':'💀';$('why').textContent=a>c?'Gewonnen!':'Verloren.';
+  send(a>c?'W':'L');return}
+ next();
+});
+$('undo').onclick=()=>{if(hist.length){hist.pop();next()}};
+$('resend').onclick=()=>send(cur.move);
+$('eye').onclick=()=>{showRec=!showRec;render()};
+$('quit').onclick=()=>{$('game').classList.add('hidden');$('setup').classList.remove('hidden')};
+}
+</script></body></html>
