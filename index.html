@@ -153,15 +153,18 @@ $('topic').value=localStorage.getItem(TOPIC_KEY)||'';
 $('topic').oninput=()=>localStorage.setItem(TOPIC_KEY,$('topic').value.trim());
 const topic=()=>$('topic').value.trim();
 
-/* ---- Senden an den Server: NUR hier (später ggf. Firebase statt ntfy) ----
-   Body "<seq>:<code>:<unixzeit>", code R/P/S/T/W/L.
-   seq = Sendezeit in ms: immer neu, auch nach Neuladen der Seite. */
+/* ---- Senden an den Server: NUR hier ----
+   Firebase Realtime Database: PUT <DB_URL>/<topic>.json  {"m":"<seq>:<code>:<unixzeit>"}
+   (überschreibt den Eintrag; die Uhr fragt ihn jede Sekunde ab).
+   code R/P/S/T/W/L. seq = Sendezeit in ms: immer neu, auch nach Neuladen der Seite.
+   ntfy.sh geht nicht: blockt Senden aus Browsern fremder Websites (403). */
+const DB_URL='https://rps-coach-default-rtdb.europe-west1.firebasedatabase.app';
 async function send(code){
  const t=topic();
  if(!t){$('conn').textContent='● keine Kanal-ID';return}
  const now=Date.now();
  try{
-  const r=await fetch('https://ntfy.sh/'+encodeURIComponent(t),{method:'POST',body:`${now}:${code}:${Math.floor(now/1000)}`,cache:'no-store'});
+  const r=await fetch(DB_URL+'/'+encodeURIComponent(t)+'.json',{method:'PUT',body:JSON.stringify({m:`${now}:${code}:${Math.floor(now/1000)}`}),cache:'no-store'});
   $('conn').textContent=r.ok?'● gesendet '+code:(r.status===429?'● gedrosselt (429)':'● Fehler '+r.status);
  }catch(e){$('conn').textContent='● keine Verbindung'}
 }
