@@ -20,6 +20,7 @@ button.mini{font-size:15px;padding:10px}
 .hidden{display:none}
 #log{font-size:14px;line-height:1.6;color:#bbb}
 #conn{float:right}
+input[type=range]{padding:0;height:36px;background:transparent;accent-color:#2f6fde}
 input{width:100%;border:0;border-radius:10px;padding:14px;font-size:17px;background:#2c2c2c;color:#eee}
 </style></head><body>
 <h1>RPS-Coach <span id="conn" class="small">…</span></h1>
@@ -40,7 +41,11 @@ input{width:100%;border:0;border-radius:10px;padding:14px;font-size:17px;backgro
   <input id="topic" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="rps-…">
  </div>
  <div class="row"><button class="go" id="start">Spiel starten</button></div>
- <br><div class="row"><button class="mini" id="test">Vibration testen</button></div>
+ <div class="card">
+  <div class="small">Vibrationsstärke der Uhr: <b id="vibeVal">20</b> % <span>(beim Loslassen wird getestet)</span></div><br>
+  <input type="range" id="vibe" min="10" max="100" step="10" value="20">
+ </div>
+ <div class="row"><button class="mini" id="test">Vibration testen</button></div>
 </div>
 
 <div id="game" class="hidden">
@@ -153,8 +158,16 @@ $('topic').value=localStorage.getItem(TOPIC_KEY)||'';
 $('topic').oninput=()=>localStorage.setItem(TOPIC_KEY,$('topic').value.trim());
 const topic=()=>$('topic').value.trim();
 
+/* ---- Vibrationsstärke 10..100 %, wird bei jeder Nachricht als "v" mitgeschickt ---- */
+const VIBE_KEY='rps_vibe';
+$('vibe').value=localStorage.getItem(VIBE_KEY)||'20';
+const vibe=()=>+$('vibe').value;
+$('vibeVal').textContent=vibe();
+$('vibe').oninput=()=>{$('vibeVal').textContent=vibe()};
+$('vibe').onchange=()=>{localStorage.setItem(VIBE_KEY,String(vibe()));send('T')};
+
 /* ---- Senden an den Server: NUR hier ----
-   Firebase Realtime Database: PUT <DB_URL>/<topic>.json  {"m":"<seq>:<code>:<unixzeit>"}
+   Firebase Realtime Database: PUT <DB_URL>/<topic>.json  {"m":"<seq>:<code>:<unixzeit>","v":<stärke>}
    (überschreibt den Eintrag; die Uhr fragt ihn jede Sekunde ab).
    code R/P/S/T/W/L. seq = Sendezeit in ms: immer neu, auch nach Neuladen der Seite.
    ntfy.sh geht nicht: blockt Senden aus Browsern fremder Websites (403). */
@@ -164,7 +177,7 @@ async function send(code){
  if(!t){$('conn').textContent='● keine Kanal-ID';return}
  const now=Date.now();
  try{
-  const r=await fetch(DB_URL+'/'+encodeURIComponent(t)+'.json',{method:'PUT',body:JSON.stringify({m:`${now}:${code}:${Math.floor(now/1000)}`}),cache:'no-store'});
+  const r=await fetch(DB_URL+'/'+encodeURIComponent(t)+'.json',{method:'PUT',body:JSON.stringify({m:`${now}:${code}:${Math.floor(now/1000)}`,v:vibe()}),cache:'no-store'});
   $('conn').textContent=r.ok?'● gesendet '+code:(r.status===429?'● gedrosselt (429)':'● Fehler '+r.status);
  }catch(e){$('conn').textContent='● keine Verbindung'}
 }
